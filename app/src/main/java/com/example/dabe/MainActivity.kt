@@ -18,6 +18,9 @@ class MainActivity : AppCompatActivity() {
         // Initialize Skills Directory on App Startup
         SkillManager.getSkillsDir(this)
 
+        // Initialize VM directory for shell tool
+        ShellTool.setupVM(this)
+
         val prefs = getSharedPreferences("dabe_prefs", Context.MODE_PRIVATE)
 
         val etTelegramToken = findViewById<EditText>(R.id.etTelegramToken)
