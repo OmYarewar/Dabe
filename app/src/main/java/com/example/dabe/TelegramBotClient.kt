@@ -5,11 +5,14 @@ import android.util.Log
 import com.google.gson.Gson
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.*
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlin.coroutines.suspendCoroutine
 
 class TelegramBotClient(
     private val token: String,
@@ -27,6 +30,9 @@ class TelegramBotClient(
 
     // Memory handling: chat history per chatId
     private val chatHistory = mutableMapOf<Long, MutableList<JsonObject>>()
+
+    // Coroutine scope for handling messages concurrently
+    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
     suspend fun startPolling() {
         while (true) {
@@ -60,7 +66,10 @@ class TelegramBotClient(
                                         if (message.has("text")) {
                                             val text = message.get("text").asString
                                             val chatId = message.getAsJsonObject("chat").get("id").asLong
-                                            handleMessage(chatId, text)
+                                            // Process each message asynchronously
+                                            scope.launch {
+                                                handleMessage(chatId, text)
+                                            }
                                         }
                                     }
                                 }
@@ -75,7 +84,7 @@ class TelegramBotClient(
         }
     }
 
-    private fun handleMessage(chatId: Long, text: String) {
+    private suspend fun handleMessage(chatId: Long, text: String) {
         if (text.startsWith("/")) {
             handleCommand(chatId, text)
             return
@@ -103,7 +112,8 @@ class TelegramBotClient(
                     prefs.edit().putString("model", newModel).apply()
                     sendMessage(chatId, "Model changed to $newModel")
                 } else {
-                    sendMessage(chatId, "Current model: $model. Usage: /model <name>")
+                    val currentModel = context.getSharedPreferences("dabe_prefs", Context.MODE_PRIVATE).getString("model", model)
+                    sendMessage(chatId, "Current model: $currentModel. Usage: /model <name>")
                 }
             }
             else -> sendMessage(chatId, "Unknown command.")
@@ -137,8 +147,8 @@ class TelegramBotClient(
         })
     }
 
-    private fun getAiResponse(chatId: Long, userMessage: String): String {
-        try {
+    private suspend fun getAiResponse(chatId: Long, userMessage: String): String {
+        return try {
             val history = chatHistory.getOrPut(chatId) { mutableListOf() }
 
             // Add system prompt if empty
@@ -251,82 +261,88 @@ class TelegramBotClient(
                 .post(requestBody.toString().toRequestBody(JSON))
                 .build()
 
-            val response = client.newCall(request).execute()
-            if (response.isSuccessful) {
-                val bodyStr = response.body?.string()
-                if (bodyStr != null) {
-                    val responseJson = gson.fromJson(bodyStr, JsonObject::class.java)
-                    val choices = responseJson.getAsJsonArray("choices")
-                    if (choices.size() > 0) {
-                        val responseMessage = choices[0].asJsonObject.getAsJsonObject("message")
+            val responseBodyString = suspendCoroutine<String?> { continuation ->
+                client.newCall(request).enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        continuation.resumeWithException(e)
+                    }
 
-                        // Add assistant message to history
-                        history.add(responseMessage)
+                    override fun onResponse(call: Call, response: Response) {
+                        continuation.resume(response.body?.string())
+                    }
+                })
+            }
 
-                        // Check for tool calls
-                        if (responseMessage.has("tool_calls")) {
-                            val toolCalls = responseMessage.getAsJsonArray("tool_calls")
-                            var finalToolResultText = ""
+            if (responseBodyString != null) {
+                val responseJson = gson.fromJson(responseBodyString, JsonObject::class.java)
+                val choices = responseJson.getAsJsonArray("choices")
+                if (choices.size() > 0) {
+                    val responseMessage = choices[0].asJsonObject.getAsJsonObject("message")
 
-                            for (element in toolCalls) {
-                                val toolCall = element.asJsonObject
-                                val function = toolCall.getAsJsonObject("function")
-                                val name = function.get("name").asString
-                                val argumentsStr = function.get("arguments").asString
-                                val arguments = gson.fromJson(argumentsStr, JsonObject::class.java)
+                    // Add assistant message to history
+                    history.add(responseMessage)
 
-                                var toolResult = ""
+                    // Check for tool calls
+                    if (responseMessage.has("tool_calls")) {
+                        val toolCalls = responseMessage.getAsJsonArray("tool_calls")
+                        var finalToolResultText = ""
 
-                                when (name) {
-                                    "execute_shell" -> {
-                                        val cmd = arguments.get("command").asString
-                                        sendMessage(chatId, "🛠 Executing: $cmd")
-                                        toolResult = ShellTool.executeCommand(context, cmd)
-                                    }
-                                    "perform_tap" -> {
-                                        val x = arguments.get("x").asInt
-                                        val y = arguments.get("y").asInt
-                                        sendMessage(chatId, "👆 Tapping at $x, $y")
-                                        AccessibilityControlService.instance?.performTap(x, y)
-                                        toolResult = "Tapped at $x, $y"
-                                    }
-                                    "read_screen" -> {
-                                        sendMessage(chatId, "📱 Reading screen...")
-                                        toolResult = AccessibilityControlService.instance?.readScreenText() ?: "Accessibility service not running."
-                                    }
-                                    else -> {
-                                        toolResult = "Unknown function: $name"
-                                    }
+                        for (element in toolCalls) {
+                            val toolCall = element.asJsonObject
+                            val function = toolCall.getAsJsonObject("function")
+                            val name = function.get("name").asString
+                            val argumentsStr = function.get("arguments").asString
+                            val arguments = gson.fromJson(argumentsStr, JsonObject::class.java)
+
+                            val toolResult = when (name) {
+                                "execute_shell" -> {
+                                    val cmd = arguments.get("command").asString
+                                    sendMessage(chatId, "🛠 Executing: $cmd")
+                                    ShellTool.executeCommand(context, cmd)
                                 }
-
-                                finalToolResultText += "Tool $name result:\n$toolResult\n"
-
-                                // Add tool response to history
-                                val toolResponseMsg = JsonObject().apply {
-                                    addProperty("role", "tool")
-                                    addProperty("tool_call_id", toolCall.get("id").asString)
-                                    addProperty("content", toolResult)
+                                "perform_tap" -> {
+                                    val x = arguments.get("x").asInt
+                                    val y = arguments.get("y").asInt
+                                    sendMessage(chatId, "👆 Tapping at $x, $y")
+                                    AccessibilityControlService.instance?.performTap(x, y)
+                                    "Tapped at $x, $y"
                                 }
-                                history.add(toolResponseMsg)
+                                "read_screen" -> {
+                                    sendMessage(chatId, "📱 Reading screen...")
+                                    AccessibilityControlService.instance?.readScreenText() ?: "Accessibility service not running."
+                                }
+                                else -> {
+                                    "Unknown function: $name"
+                                }
                             }
 
-                            // Send intermediate tool result to user
-                            sendMessage(chatId, "Tool results:\n$finalToolResultText")
+                            finalToolResultText += "Tool $name result:\n$toolResult\n"
 
-                            // Recursive call to let AI generate final text based on tool results
-                            return getAiResponse(chatId, "Generate a summary of the tool execution.")
+                            // Add tool response to history
+                            val toolResponseMsg = JsonObject().apply {
+                                addProperty("role", "tool")
+                                addProperty("tool_call_id", toolCall.get("id").asString)
+                                addProperty("content", toolResult)
+                            }
+                            history.add(toolResponseMsg)
                         }
 
-                        // Normal text response
-                        if (responseMessage.has("content") && !responseMessage.get("content").isJsonNull) {
-                            return responseMessage.get("content").asString
-                        } else {
-                            return "Done executing tools."
-                        }
+                        // Send intermediate tool result to user
+                        sendMessage(chatId, "Tool results:\n$finalToolResultText")
+
+                        // Recursive call to let AI generate final text based on tool results
+                        return getAiResponse(chatId, "Generate a summary of the tool execution.")
+                    }
+
+                    // Normal text response
+                    if (responseMessage.has("content") && !responseMessage.get("content").isJsonNull) {
+                        return responseMessage.get("content").asString
+                    } else {
+                        return "Done executing tools."
                     }
                 }
             }
-            return "Error calling AI API: ${response.code}"
+            return "Error calling AI API."
         } catch (e: Exception) {
             Log.e("TelegramBotClient", "Error calling AI", e)
             return "Error calling AI API: ${e.message}"
