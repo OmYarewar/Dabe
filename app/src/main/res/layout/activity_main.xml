@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:padding="16dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical">
+
+        <EditText
+            android:id="@+id/etTelegramToken"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="Telegram Bot Token"
+            android:inputType="textVisiblePassword" />
+
+        <EditText
+            android:id="@+id/etTelegramUserId"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="Allowed Telegram User ID (e.g. 12345678)"
+            android:inputType="number" />
+
+        <EditText
+            android:id="@+id/etOpenAiKey"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="OpenAI Compatible API Key"
+            android:inputType="textVisiblePassword" />
+
+        <EditText
+            android:id="@+id/etBaseUrl"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="Base URL (e.g. https://api.openai.com/v1)"
+            android:text="https://api.openai.com/v1" />
+
+        <EditText
+            android:id="@+id/etModel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="Model Name (e.g. gpt-4o)"
+            android:text="gpt-4o" />
+
+        <EditText
+            android:id="@+id/etSystemPrompt"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="System Prompt"
+            android:lines="3" />
+
+        <Button
+            android:id="@+id/btnSaveAndStart"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Save &amp; Start Bot"
+            android:layout_marginTop="16dp" />
+
+        <Button
+            android:id="@+id/btnAccessibility"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Enable Accessibility Service"
+            android:layout_marginTop="8dp" />
+
+    </LinearLayout>
+</ScrollView>
